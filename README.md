@@ -2,7 +2,7 @@
   <img src="docs/brand/splitin-logo.png" alt="SplitIn logo" width="96" height="96">
 </p>
 
-<h1 align="center">ideation-loop-system</h1>
+<h1 align="center">Revolver · Ideation Loop System</h1>
 
 <p align="center">
   <strong>One Slack thread per project. Tag coding agents and specialists in place.</strong>
@@ -10,8 +10,8 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
-  <a href="https://github.com/splitintech/ideation-loop-system"><img src="https://img.shields.io/badge/product-open--internal--tools-orange" alt="Open Internal Tools"></a>
-  <a href="https://github.com/splitintech/ideation-loop-system/issues"><img src="https://img.shields.io/github/issues/splitintech/ideation-loop-system" alt="Issues"></a>
+  <a href="https://github.com/splitintech/revolver"><img src="https://img.shields.io/badge/product-open--internal--tools-orange" alt="Open Internal Tools"></a>
+  <a href="https://github.com/splitintech/revolver/issues"><img src="https://img.shields.io/github/issues/splitintech/revolver" alt="Issues"></a>
 </p>
 
 <p align="center">
@@ -30,11 +30,30 @@
   <a href="https://www.splitin.net/tech-stack/open-internal-tools/ideation-loop-system">www.splitin.net/tech-stack/open-internal-tools/ideation-loop-system</a>
 </p>
 
-<p align="center">
-  <img src="docs/banner.webp" alt="ideation-loop-system by SplitInTech — Turn raw ideas into structured, repeatable innovation loops">
-</p>
+**Take a rough idea through planning, implementation and review without losing the original discussion.**
 
-# Contributors and agents, in the same thread — not a new channel per bot
+![Local output of loopRoutesFor with IDE routes for the bundled specialist prompts](docs/screenshots/overview.png)
+
+*Rendered output from the bundled prompt catalogue. No Slack workspace or agent session was used.*
+
+[Workspace setup](#getting-started) · [Use cases](#use-cases) · [Handoff](#handoff) · [Prompt catalogue](prompts/catalog.yaml)
+
+## Follow an idea through one thread
+
+A product lead can ask for a plan, an engineer can pick up a scoped change and a reviewer can check it against the original request. Revolver carries the task through a shared project thread and named prompts.
+
+1. Start with one clear outcome and one stopping condition. For example, ask for a comparison of two language selectors and stop before implementation.
+2. Choose a prompt from the catalogue. Read its instructions and intended agent before assigning it.
+3. Pass forward the decision, constraints and open questions in the handoff. Keep the project thread as the record of what the team agreed to.
+4. Review the result against the original request. Check the loop budget and active responders before reopening a completed task.
+
+To inspect local routes after installing the dependencies, run the following from the repository root with the supported Node runtime.
+
+```sh
+node --input-type=module -e 'import {loopRoutesFor, LOOP_PROMPT_IDS} from "./packages/protocol/src/prompts.ts"; console.log(loopRoutesFor(Object.keys(LOOP_PROMPT_IDS)))'
+```
+
+Printing the routes does not dispatch a job. Configure Slack separately when you are ready for a real team thread.
 
 One Slack **thread per project**, with `@Cursor`, `@Claude`, `@Codex`, and `@ChatGPT` as coding members plus taggable specialist bots (`@router`, `@triage`, `@ci`, `@inbox`, `@watchdog`).
 
@@ -66,8 +85,8 @@ This folder is the **#ideate LOOP** product in [open-internal-tools](https://git
 ## Getting started
 
 ```zsh
-git clone https://github.com/splitintech/ideation-loop-system.git
-cd ideation-loop-system
+git clone https://github.com/splitintech/revolver.git
+cd revolver
 chmod +x install.sh
 ./install.sh
 ```
@@ -81,18 +100,9 @@ Then:
 5. `npm run bootstrap -- --dry-run` then live bootstrap after you trust the token.
 6. `npm start` — `@router` plus any specialist whose token is set.
 
-Sparse checkout if you only want this product:
-
-```zsh
-git clone --filter=blob:none --sparse https://github.com/splitintech/ideation-loop-system.git
-cd open-internal-tools
-git sparse-checkout set ideation-loop-system
-cd ideation-loop-system
-```
-
 ## Who this folder is for
 
-Hub profile: [Who we want](https://github.com/splitintech/open-internal-tools#who-we-want) and [tech stack](https://github.com/splitintech/open-internal-tools#tech-stack). For this product specifically: TypeScript on Node 22.13+, Slack Bolt, Slack CLI, YAML, SQLite, vitest. Official `@Cursor` `@Claude` `@Codex` `@ChatGPT` apps plus MCP/CLI/API rows in `integrations.yaml`. Compose those instead of wrapping every vendor as a custom bot. Keep the process cheap enough for an indie laptop. Delegate to multiple agents in one thread; still be able to read and change the Bolt handlers without a model.
+This project uses TypeScript on Node 22.13+, Slack Bolt, Slack CLI, YAML, SQLite, vitest. Official `@Cursor` `@Claude` `@Codex` `@ChatGPT` apps plus MCP/CLI/API rows in `integrations.yaml`. Compose those instead of wrapping every vendor as a custom bot. Keep the process cheap enough for an indie laptop. Delegate to multiple agents in one thread; still be able to read and change the Bolt handlers without a model.
 
 ## Use cases
 
@@ -167,10 +177,6 @@ This folder is product-tech an individual contributor owns end to end. SplitIn e
 
 Own this product-tech end to end — or explore SplitIn tech careers — at **[https://www.splitin.net/careers-requests](https://www.splitin.net/careers-requests)**.
 
-<p align="center">
-  <img src="docs/banner.webp" alt="ideation-loop-system by SplitInTech — Turn raw ideas into structured, repeatable innovation loops">
-</p>
-
 ## License
 
 MIT. See [LICENSE](LICENSE).
@@ -178,6 +184,6 @@ MIT. See [LICENSE](LICENSE).
 
 ## Standalone repository
 
-This product is maintained at [ideation-loop-system](https://github.com/splitintech/ideation-loop-system). Clone this repository and run the documented setup from its root. The npm/package and API identities are preserved. See [migration provenance](docs/migration.md) and [contributing](CONTRIBUTING.md).
+This product is maintained at [ideation-loop-system](https://github.com/splitintech/revolver). Clone this repository and run the documented setup from its root. The npm/package and API identities are preserved. See [migration provenance](docs/migration.md) and [contributing](CONTRIBUTING.md).
 
 The root workspace is named `ideation-loop-system`. Internal private `@slack-agent-hq/*` package names are retained for source compatibility. This product and [Slack Agent HQ](https://github.com/splitintech/slack-agent-hq) have related but independently maintained implementations.
