@@ -12,7 +12,7 @@ const PACKET_CAP = 12_000;
 
 function cap(text: string, n: number): { text: string; truncated: boolean } {
   if (text.length <= n) return { text, truncated: false };
-  return { text: `${text.slice(0, n)}\n\n…truncated. Use \`/audit\` or \`/memory\` for the rest.`, truncated: true };
+  return { text: `${text.slice(0, n)}\n\n…truncated. See the files in the configured shared workspace.`, truncated: true };
 }
 
 function latestLogBody(logDir: string | null, agent: string | undefined): string {
@@ -57,6 +57,15 @@ export function buildMemoryPacket(
     `Project \`${project.project_id}\` · phase \`${project.phase ?? "—"}\` · next @${(opts.toAgent ?? project.next_agent).replace(/^@/, "")}`,
     `You MUST update MEMORY.md and write \`logs/${(opts.toAgent ?? project.next_agent).replace(/^@/, "")}-<ts>.md\` before NEXT:. Slack vendors cannot see the laptop unless this packet is in the thread.`,
   ];
+  parts.push(`Original request: ${cap(redactSecrets(project.goal), 500).text}`);
+  const job = store.listJobs(project.project_id).at(-1);
+  if (job) {
+    parts.push(`Latest job: \`${redactSecrets(job.job_id)}\` (${job.status})${job.url ? ` · ${redactSecrets(job.url)}` : ""}`);
+  }
+  const review = store.listReviews(project.project_id).at(-1);
+  if (review) {
+    parts.push(`Latest review: ${review.decision} \`${redactSecrets(review.job_id)}\` · ${cap(review.notes, 700).text}`);
+  }
   if (opts.promptId) parts.push(`Prompt id: \`${opts.promptId}\``);
   parts.push("");
 

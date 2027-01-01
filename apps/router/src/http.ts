@@ -7,6 +7,7 @@ import {
   type HqConfig,
   type ProjectStore,
 } from "@slack-agent-hq/protocol";
+import { channelAllowed } from "./slack-gateway.ts";
 import { handoffInThread, openProjectThread, type SlackGateway } from "./projects.ts";
 
 async function readBody(req: IncomingMessage): Promise<string> {
@@ -40,6 +41,7 @@ function jobsSecretOk(headers: Record<string, string | string[] | undefined>): b
 
 export function startHookServer(args: {
   port: number;
+  host?: string;
   config: HqConfig;
   store: ProjectStore;
   slack: SlackGateway;
@@ -56,7 +58,7 @@ export function startHookServer(args: {
           json(res, 401, { ok: false, error: "bad_signature" });
           return;
         }
-        const open = args.store.listOpen().flatMap((p) =>
+        const open = args.store.listOpen().filter((p) => channelAllowed(p.channel_id)).flatMap((p) =>
           args.store.listJobs(p.project_id).map((j) => ({ ...j, project_id: p.project_id })),
         );
         json(res, 200, { ok: true, jobs: open });
@@ -86,6 +88,16 @@ export function startHookServer(args: {
         }
         if (!payload.job_id || !payload.status) {
           json(res, 400, { ok: false, error: "job_id and status required" });
+          return;
+        }
+        if (!["queued", "running", "succeeded", "failed"].includes(payload.status)) {
+          json(res, 400, { ok: false, error: "invalid_status" });
+          return;
+        }
+        const projectId = payload.project_id ?? args.store.getJob(payload.job_id)?.project_id;
+        const project = projectId ? args.store.getById(projectId) : null;
+        if (!project || !channelAllowed(project.channel_id)) {
+          json(res, 404, { ok: false, error: "unknown_project" });
           return;
         }
         const status = payload.status as "queued" | "running" | "succeeded" | "failed";
@@ -124,11 +136,11 @@ export function startHookServer(args: {
             /* gate may block; the post above is enough */
           }
         }
-        if (result.blocked) {
+        if (status === "failed" && result.applied && result.blocked && result.retries === args.config.loops.ideate.max_retries_per_wave + 1) {
           await args.slack.postMessage({
             channel: result.project.channel_id,
             thread_ts: result.project.thread_ts,
-            text: `Job \`${result.job.job_id}\` failed past max retries. Phase blocked. Human \`/handoff @Cursor\` after a log.`,
+            text: `Job \`${result.job.job_id}\` failed past max retries. Phase blocked. Restore the agent and reply \`ROUTER: resume\` in this thread.`,
           });
         }
         json(res, 200, {
@@ -136,6 +148,7 @@ export function startHookServer(args: {
           project_id: result.project.project_id,
           retries: result.retries,
           blocked: result.blocked,
+          applied: result.applied,
         });
         return;
       }
@@ -194,6 +207,6 @@ export function startHookServer(args: {
     }
   });
 
-  server.listen(args.port);
+  server.listen({ port: args.port, host: args.host });
   return server;
 }

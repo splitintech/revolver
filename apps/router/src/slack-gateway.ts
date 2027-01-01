@@ -1,17 +1,29 @@
 import type { ConversationsListResponse, WebClient } from "@slack/web-api";
 import type { SlackGateway } from "./projects.ts";
 
-const channelCache = new Map<string, string>();
+const channelCaches = new WeakMap<WebClient, Map<string, string>>();
+
+export function channelAllowed(channelId: string | undefined): boolean {
+  const channels = (process.env.SLACK_ROUTER_CHANNEL_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  return channels.length === 0 || Boolean(channelId && channels.includes(channelId));
+}
+
+function requireChannel(channelId: string): string {
+  if (!channelAllowed(channelId)) throw new Error("Channel is outside the router allowlist");
+  return channelId;
+}
 
 export function slackGateway(client: WebClient): SlackGateway {
+  const channelCache = channelCaches.get(client) ?? new Map<string, string>();
+  channelCaches.set(client, channelCache);
   return {
     async resolveChannelId(channelNameOrId) {
-      if (channelNameOrId.startsWith("C") || channelNameOrId.startsWith("G")) {
-        return channelNameOrId;
+      if (/^[CG][A-Z0-9]+$/.test(channelNameOrId)) {
+        return requireChannel(channelNameOrId);
       }
       const name = channelNameOrId.replace(/^#/, "").toLowerCase();
       const cached = channelCache.get(name);
-      if (cached) return cached;
+      if (cached) return requireChannel(cached);
       let cursor: string | undefined;
       do {
         const page: ConversationsListResponse = await client.conversations.list({
@@ -31,11 +43,11 @@ export function slackGateway(client: WebClient): SlackGateway {
           `Channel #${name} not found. Create it (or run npm run bootstrap) and invite @router.`,
         );
       }
-      return id;
+      return requireChannel(id);
     },
     async postMessage(args) {
       const result = await client.chat.postMessage({
-        channel: args.channel,
+        channel: requireChannel(args.channel),
         text: args.text,
         thread_ts: args.thread_ts,
         blocks: args.blocks as never,
@@ -48,7 +60,7 @@ export function slackGateway(client: WebClient): SlackGateway {
     },
     async uploadFile(args) {
       const file = {
-        channel_id: args.channel,
+        channel_id: requireChannel(args.channel),
         filename: args.filename,
         file: args.data,
         title: args.title ?? args.filename,

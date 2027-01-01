@@ -25,6 +25,7 @@ export type {
   NormalizedLoopsConfig,
   ProjectState,
   ProjectStatus,
+  ReviewRow,
   SlackBotEvent,
 } from "./types.ts";
 export {

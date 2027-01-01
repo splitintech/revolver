@@ -16,6 +16,7 @@ import type {
   LoopRun,
   ProjectState,
   ProjectStatus,
+  ReviewRow,
 } from "./types.ts";
 
 const SCHEMA = `
@@ -82,6 +83,21 @@ CREATE TABLE IF NOT EXISTS jobs (
   prompt_hash TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_project ON jobs(project_id);
+
+CREATE TABLE IF NOT EXISTS slack_events (
+  event_id TEXT PRIMARY KEY,
+  received_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reviews (
+  project_id TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  reviewer TEXT NOT NULL,
+  notes TEXT NOT NULL,
+  slack_ts TEXT NOT NULL,
+  PRIMARY KEY (project_id, job_id)
+);
 
 CREATE TABLE IF NOT EXISTS artifacts (
   path TEXT NOT NULL,
@@ -220,6 +236,39 @@ export class ProjectStore {
     }
   }
 
+  transaction<T>(action: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = action();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  claimSlackEvent(eventId: string): boolean {
+    return this.db.prepare(
+      `INSERT INTO slack_events (event_id, received_at) VALUES (?, ?) ON CONFLICT DO NOTHING`,
+    ).run(eventId, new Date().toISOString()).changes === 1;
+  }
+
+  recordReview(review: ReviewRow): boolean {
+    return this.db.prepare(
+      `INSERT INTO reviews (project_id, job_id, decision, reviewer, notes, slack_ts)
+       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    ).run(
+      review.project_id, review.job_id, review.decision, review.reviewer, review.notes, review.slack_ts,
+    ).changes === 1;
+  }
+
+  listReviews(projectId: string): ReviewRow[] {
+    return this.db.prepare(
+      `SELECT * FROM reviews WHERE project_id = ? ORDER BY rowid`,
+    ).all(projectId) as ReviewRow[];
+  }
+
   create(state: ProjectState): ProjectState {
     const next = withDefaults(state);
     this.db
@@ -351,7 +400,7 @@ export class ProjectStore {
 
   listHandoffs(projectId: string): HandoffRow[] {
     const rows = this.db
-      .prepare(`SELECT * FROM handoffs WHERE project_id = ? ORDER BY ts ASC`)
+      .prepare(`SELECT * FROM handoffs WHERE project_id = ? ORDER BY ts ASC, rowid ASC`)
       .all(projectId) as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r.id),
@@ -422,9 +471,13 @@ export class ProjectStore {
       .run(row.job_id, row.project_id, row.peer, row.runtime, row.status, row.url, row.prompt_hash);
   }
 
+  getJob(jobId: string): JobRow | null {
+    return (this.db.prepare("SELECT * FROM jobs WHERE job_id = ?").get(jobId) as JobRow | undefined) ?? null;
+  }
+
   listJobs(projectId: string): JobRow[] {
     const rows = this.db
-      .prepare(`SELECT * FROM jobs WHERE project_id = ?`)
+      .prepare(`SELECT * FROM jobs WHERE project_id = ? ORDER BY rowid`)
       .all(projectId) as Record<string, unknown>[];
     return rows.map((r) => ({
       job_id: String(r.job_id),

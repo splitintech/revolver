@@ -1,8 +1,8 @@
 # revolver implementation and acceptance plan
 
-30 December 2026 · Proposed work · [Functional readiness audit](https://github.com/splitintech/revolver/blob/2589348f7cbf9f21784c18d2d39ab46f644160c3/docs/audits/2026-12-30-functional-readiness.md) · [Planning baseline](https://github.com/splitintech/revolver/commit/2589348f7cbf9f21784c18d2d39ab46f644160c3).
+1 January 2027 · Local implementation qualified · [Functional readiness audit](https://github.com/splitintech/revolver/blob/2589348f7cbf9f21784c18d2d39ab46f644160c3/docs/audits/2026-12-30-functional-readiness.md) · [Planning baseline](https://github.com/splitintech/revolver/commit/2589348f7cbf9f21784c18d2d39ab46f644160c3).
 
-**Starting point.** The project-thread planning and review runtime passes its local tests. Live multi-agent delivery remains unverified.
+**Result.** The signed Slack event path, provider callback path, two clean project runs, and restart recovery are covered by the local acceptance fixture. An authorized Slack workspace and selected providers are still needed for live acceptance.
 
 **Accountable roles.** Workflow maintainer owns thread states, handoffs and memory packets. A test workspace administrator and the selected agents’ operators own live acceptance.
 
@@ -47,15 +47,27 @@ Record which app permissions, agents and stores were qualified, how to inspect a
 
 **Acceptance.** A second operator can complete the synthetic task, locate the result and close the thread without manually reconstructing a memory packet.
 
+## Implementation and local evidence
+
+| Step | Qualification outcome |
+| --- | --- |
+| 1. Project trace | One Slack channel and one parent timestamp identify a single SQLite project through ChatGPT planning, Codex PRD, Cursor build, Claude review, Cursor revision and Claude acceptance. The event fixture asserts the state, channel, thread and correlated job. |
+| 2. Workspace | A real Bolt HTTP receiver verifies a signed Slack-formatted event. The Slack Web API client reads the configured channel and replies through a loopback service. Wrong signatures and destinations are rejected. Live Slack workspace installation is pending. |
+| 3. Review | The fixture writes two versions of an original receipt artifact to its disposable workspace. Claude’s scripted review requests the missing field in revision 1 and accepts the verified revision 2. The visible handoff packet contains the original request and current artifact. SQLite retains both review decisions, and the final Slack reply links the accepted job. |
+| 4. Recovery | Actual router child processes restart between role handoffs using the same database and memory directory. Replayed Slack events and terminal callbacks add no duplicate handoff, review or retry. An unavailable dispatch is recoverable, and a failed-job wave stops at the configured retry bound until an authorized operator resumes it. |
+| 5. Operator profile | A second fresh local deployment repeats the trace and exercises the thread controls. The [workspace guide](../WORKSPACE_SETUP.md#isolated-project-thread-acceptance-profile) specifies permissions, event ingress, persistence, provider identity, inspection and stop. A second human operator and production provider versions still need a consented live trial. |
+
 ## Verification
 
-- Run the workflow and routing suite. `npm test`.
-- Validate the workspace contracts. `npm run typecheck`.
-- Exercise the documented local preflight with a test configuration. `npm run phase0`.
+On 1 January 2027, Node 22.22 passed all 74 tests in 20 files, TypeScript validation, and Phase 0 with synthetic agent IDs. Both clean traces produced an accepted `ar-receipt-2` job on their original local thread.
+
+- Run the focused end-to-end profile with `npm test -- apps/router/src/readiness.test.ts`.
+- Run the full workflow suite with `npm test`, validate TypeScript contracts with `npm run typecheck`, and validate the documented setup with `CONFIG_DIR=config/examples npm run phase0`.
+- Record the real Slack permalink, provider job IDs and prompt versions, the final decision and a second operator’s clean run when the dedicated channel and agents are available.
 
 ## Recovery and handoff
 
-Pause dispatch for that project before repairing state. Recover the last committed packet and reviewer decision by thread ID, then resume only the outstanding handoff.
+Use `ROUTER: status` to locate the outstanding role, job and review by thread. Check delivery in Slack and provider records before using `ROUTER: resume`. Keep the persisted database and memory directory together. The [operator recovery instructions](../WORKSPACE_SETUP.md#recover-after-a-restart-or-outage) describe retry bounds and how to close dispatch.
 
 ## Source and test references
 
