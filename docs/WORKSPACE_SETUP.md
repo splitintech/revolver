@@ -98,7 +98,7 @@ The test starts the real router in child processes, confirms the job and artifac
 
 ### Recover after a restart or outage
 
-Keep the SQLite database and memory directory together when restarting the router. A repeated Slack `event_id` and a repeated terminal job callback have no additional effect. Use a fresh job ID for a new provider attempt. Failed attempts beyond `max_retries_per_wave` block automatic retries and prompt an operator to restore the provider.
+Keep the SQLite database and memory directory together when restarting the router. The initial Slack event and project commit together. Redelivery after an interrupted commit can create the project, and redelivery after a successful commit reuses its original thread. Duplicate idea detection uses the destination channel. Cursor or a configured human operator can link a job from a thread message. A repeated terminal job callback uses the recorded result. Use a fresh job ID for a new provider attempt. Failed attempts beyond `max_retries_per_wave` block automatic retries and prompt an operator to restore the provider.
 
 Check `ROUTER: status`, the thread history and the provider job records, then reply `ROUTER: resume` when the outstanding dispatch needs to be sent again. If Slack accepted a post immediately before the router lost its connection, that reply may already be visible. Confirm delivery or job creation before resuming. If a dispatch failed, `router_dispatch_failed` records the project, thread, and outstanding agent. Record the accepted job link and close the thread after the provider returns.
 

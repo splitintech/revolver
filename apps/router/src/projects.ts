@@ -59,6 +59,7 @@ export type SlackGateway = {
 export type OpenProjectInput = {
   domainInput: string;
   parent?: { channel: string; ts: string };
+  eventId?: string;
   goal: string;
   config: HqConfig;
   store: ProjectStore;
@@ -98,6 +99,13 @@ function initialPhase(domainId: string, firstHandle: string): LoopPhase | null {
 }
 
 export async function openProjectThread(input: OpenProjectInput): Promise<ProjectState> {
+  if (input.parent) {
+    const existing = input.store.getByThread(input.parent.channel, input.parent.ts);
+    if (existing) {
+      if (input.eventId) input.store.claimSlackEvent(input.eventId);
+      return existing;
+    }
+  }
   const domain = domainForInput(
     input.domainInput,
     input.config.domains,
@@ -133,13 +141,18 @@ export async function openProjectThread(input: OpenProjectInput): Promise<Projec
     assertDailyIdeateBudget(input.store, input.config);
   }
 
+  const channelName = domain.channel.replace(/^#/, "");
+  const channelId = input.parent?.channel || await input.slack.resolveChannelId(channelName);
   const fingerprint = ideaFingerprint(input.goal, kinds.length ? kinds : ["generic"]);
   if (domain.id === "ideate" && input.config.loops.ideate.enabled) {
     const dup = input.store.findOpenDuplicate(
       fingerprint,
       input.config.loops.ideate.duplicate_window_hours,
+      Date.now(),
+      channelId,
     );
     if (dup) {
+      if (input.eventId && !input.store.claimSlackEvent(input.eventId)) return dup;
       await input.slack.postMessage({
         channel: dup.channel_id,
         thread_ts: dup.thread_ts,
@@ -149,8 +162,6 @@ export async function openProjectThread(input: OpenProjectInput): Promise<Projec
     }
   }
 
-  const channelName = domain.channel.replace(/^#/, "");
-  const channelId = await input.slack.resolveChannelId(channelName);
   const parent = input.parent ?? await input.slack.postMessage({
     channel: channelId,
     text: `Project: ${input.goal}`,
@@ -192,6 +203,7 @@ export async function openProjectThread(input: OpenProjectInput): Promise<Projec
     input.store.create(state);
     input.store.ensureLoopRuns(state.project_id, kinds, first.handle);
     input.store.ensureCronSubs(state.project_id, cronsForKinds(kinds, input.config, state.goal));
+    if (input.eventId) input.store.claimSlackEvent(input.eventId);
   });
   const mention = mentionMarkup(first);
   const promptId = promptIdForAgent(first.handle);

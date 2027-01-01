@@ -312,6 +312,10 @@ export function createRouterApp(
 
   app.command("/ack", async ({ command, ack, respond, client }) => {
     await ack();
+    if (!operatorAllowed(command.user_id)) {
+      await respond({ response_type: "ephemeral", text: "A configured operator must record the acknowledgement." });
+      return;
+    }
     const threadTs = threadOf(command);
     const kind = command.text.trim().toLowerCase() as HumanAckKind;
     if (!threadTs || !HUMAN_ACK_KINDS.includes(kind)) {
@@ -337,6 +341,10 @@ export function createRouterApp(
 
   app.command("/job", async ({ command, ack, respond, client }) => {
     await ack();
+    if (!operatorAllowed(command.user_id)) {
+      await respond({ response_type: "ephemeral", text: "A configured operator must update the job." });
+      return;
+    }
     const threadTs = threadOf(command);
     const parts = command.text.trim().split(/\s+/);
     const jobId = parts[0];
@@ -422,6 +430,10 @@ export function createRouterApp(
       return;
     }
     const text = command.text.trim().toLowerCase();
+    if ((text === "local" || text.startsWith("bump ")) && !operatorAllowed(command.user_id)) {
+      await respond({ response_type: "ephemeral", text: "A configured operator must change the budget." });
+      return;
+    }
     if (text === "local") {
       store.update(project.project_id, { cost_class: "local_only", phase: project.phase === "blocked" ? "build" : project.phase });
       await slackGateway(client).postMessage({
@@ -455,6 +467,10 @@ export function createRouterApp(
 
   app.command("/spend", async ({ command, ack, respond }) => {
     await ack();
+    if (!operatorAllowed(command.user_id)) {
+      await respond({ response_type: "ephemeral", text: "A configured operator must record spending." });
+      return;
+    }
     const threadTs = threadOf(command);
     const m = command.text.trim().match(/^(\d+(?:\.\d+)?)\s+(\S+)\s+(.+)$/);
     if (!threadTs || !m) {
@@ -631,7 +647,7 @@ export function createRouterApp(
     const classify = !inThread && config.loops.ideate.classifier_on_top_level_messages
       && shouldClassifyIdeateMessage({ msg, ideateChannelId: await resolveIdeateChannel(client), botId });
     if (!project && !classify) return;
-    if (!store.claimSlackEvent(body.event_id)) return;
+    if (classify ? store.hasSlackEvent(body.event_id) : !store.claimSlackEvent(body.event_id)) return;
 
     const slack = slackGateway(client);
     const logEvent = (projectId: string, parentTs: string) => console.log(JSON.stringify({
@@ -647,6 +663,7 @@ export function createRouterApp(
           domainInput: "ideate",
           goal: msg.text!.slice(0, 500),
           parent: { channel: msg.channel, ts: msg.ts },
+          eventId: body.event_id,
           config, store, slack,
         });
         logEvent(opened.project_id, opened.thread_ts);
@@ -677,7 +694,8 @@ export function createRouterApp(
     if (project.status === "done") return;
 
     const ref = extractJobRef(msg.text);
-    if (ref.jobId && !store.getJob(ref.jobId) && store.countOpenJobs(project.project_id) < config.loops.ideate.max_cursor_subagents) {
+    const canLinkJob = isBot ? peer?.handle === "cursor" : operatorAllowed(msg.user);
+    if (canLinkJob && ref.jobId && !store.getJob(ref.jobId) && store.countOpenJobs(project.project_id) < config.loops.ideate.max_cursor_subagents) {
       applyJobUpdate(store, {
         job_id: ref.jobId, project_id: project.project_id, peer: "cursor",
         runtime: "composer-2.5", status: "running", url: ref.url,

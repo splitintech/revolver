@@ -70,14 +70,22 @@ it.each(["first deployment", "clean repeat"])("qualifies a Slack project through
   writeFileSync(join(workspace, "integrations.yaml"), JSON.stringify({ integrations: [] }));
 
   const posts: SlackPost[] = [];
+  const commandReplies: string[] = [];
   const transcript: string[] = [];
   let router: ChildProcess | undefined;
-  let ports: RouterPorts;
+  let ports!: RouterPorts;
   let unavailable = false;
   const slack = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
-    const body = Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString()));
+    const raw = Buffer.concat(chunks).toString();
+    if (request.url === "/slash-response") {
+      commandReplies.push(JSON.parse(raw).text);
+      response.writeHead(200);
+      response.end("ok");
+      return;
+    }
+    const body = Object.fromEntries(new URLSearchParams(raw));
     const json = (value: unknown) => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(value));
@@ -219,8 +227,25 @@ it.each(["first deployment", "clean repeat"])("qualifies a Slack project through
     await send(kickoff, true);
     await send(handoff, true);
     const countBeforeInspect = posts.length;
+    for (const [command, text] of [["/job", "ar-observer cursor fixture succeeded"], ["/budget", "bump 100"], ["/spend", "5 fixture test"], ["/ack", "design"]]) {
+      const body = new URLSearchParams({
+        command, text, team_id: "TQUALIFY", api_app_id: "AQUALIFY", user_id: "UOBSERVER",
+        channel_id: channel, thread_ts: parentTs, response_url: serverUrl(slack) + "/slash-response",
+        trigger_id: "qualification",
+      }).toString();
+      const ts = String(Math.floor(Date.now() / 1000));
+      const signature = createHmac("sha256", signingSecret).update(`v0:${ts}:${body}`).digest("hex");
+      const reply = await fetch(`http://127.0.0.1:${ports.events}/slack/events`, {
+        method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded", "x-slack-request-timestamp": ts, "x-slack-signature": `v0=${signature}` },
+      });
+      expect(reply.status).toBe(200);
+    }
+    await expect.poll(() => commandReplies.filter(text => text.includes("configured operator")).length).toBe(4);
+    expect(store!.getJob("ar-observer")).toBeNull();
+    await send(message("Job ar-unknown555 https://fixture.example.test/unassigned", { user: "UOBSERVER", thread: parentTs }));
     await send(message("ROUTER: status", { thread: parentTs }));
     await waitPost("outstanding @codex", countBeforeInspect);
+    expect(store!.getJob("ar-unknown555")).toBeNull();
     expect(posts.filter((post) => post.text.includes("<@UCODEX> your turn"))).toHaveLength(1);
     expect(readFileSync(join(original.log_dir!, "slack-thread.jsonl"), "utf8").match(/NEXT: @Codex/g)).toHaveLength(1);
 

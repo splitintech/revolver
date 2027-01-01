@@ -248,6 +248,10 @@ export class ProjectStore {
     }
   }
 
+  hasSlackEvent(eventId: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM slack_events WHERE event_id = ?").get(eventId));
+  }
+
   claimSlackEvent(eventId: string): boolean {
     return this.db.prepare(
       `INSERT INTO slack_events (event_id, received_at) VALUES (?, ?) ON CONFLICT DO NOTHING`,
@@ -320,15 +324,15 @@ export class ProjectStore {
     return row ? rowToState(row) : null;
   }
 
-  findOpenDuplicate(fingerprint: string, windowHours: number, now = Date.now()): ProjectState | null {
+  findOpenDuplicate(fingerprint: string, windowHours: number, now = Date.now(), channelId?: string): ProjectState | null {
     const cutoff = new Date(now - windowHours * 3600_000).toISOString();
     const row = this.db
       .prepare(
         `SELECT * FROM projects
-         WHERE fingerprint = ? AND status != 'done' AND created_at >= ?
+         WHERE fingerprint = ? AND status != 'done' AND created_at >= ? AND (? IS NULL OR channel_id = ?)
          ORDER BY created_at DESC LIMIT 1`,
       )
-      .get(fingerprint, cutoff) as Record<string, unknown> | undefined;
+      .get(fingerprint, cutoff, channelId ?? null, channelId ?? null) as Record<string, unknown> | undefined;
     return row ? rowToState(row) : null;
   }
 

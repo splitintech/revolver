@@ -59,7 +59,7 @@ Record which app permissions, agents and stores were qualified, how to inspect a
 
 ## Verification
 
-On 1 January 2027, Node 22.22 passed all 74 tests in 20 files, TypeScript validation, and Phase 0 with synthetic agent IDs. Both clean traces produced an accepted `ar-receipt-2` job on their original local thread.
+On 1 January 2027, Node 22.22 passed the initial 74 tests, TypeScript validation and Phase 0 with synthetic agent IDs. The reviewed Node 24.13 suite passed 75 tests in 20 files. Both clean traces produced an accepted `ar-receipt-2` job on their original local thread. A database failure before the initial commit left the Slack event available for retry. Identical goals received in two channels created separate projects, and an observer's message could not register a job.
 
 - Run the focused end-to-end profile with `npm test -- apps/router/src/readiness.test.ts`.
 - Run the full workflow suite with `npm test`, validate TypeScript contracts with `npm run typecheck`, and validate the documented setup with `CONFIG_DIR=config/examples npm run phase0`.
