@@ -233,6 +233,15 @@ export type HandoffRow = {
   phase: LoopPhase | null;
 };
 
+export type ReviewRow = {
+  project_id: string;
+  job_id: string;
+  decision: "revise" | "accept";
+  reviewer: string;
+  notes: string;
+  slack_ts: string;
+};
+
 export type JobRow = {
   job_id: string;
   project_id: string;

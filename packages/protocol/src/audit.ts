@@ -9,6 +9,7 @@ export function generateAuditMarkdown(project: ProjectState, store: ProjectStore
   const dod = definitionOfDone(project, store);
   const handoffs = store.listHandoffs(project.project_id);
   const jobs = store.listJobs(project.project_id);
+  const reviews = store.listReviews(project.project_id);
   const artifacts = store.listArtifacts(project.project_id);
   const logs = project.log_dir && existsSync(project.log_dir) ? readdirSync(project.log_dir) : [];
   const lines = [
@@ -27,6 +28,9 @@ export function generateAuditMarkdown(project: ProjectState, store: ProjectStore
     "",
     "## Jobs (agent-router ids stay in this thread)",
     ...jobs.map((j) => `- ${j.job_id} ${j.peer}/${j.runtime} ${j.status} ${j.url ?? ""}`),
+    "",
+    "## Reviews",
+    ...reviews.map((r) => `- ${r.decision} ${r.job_id} by ${r.reviewer} (Slack reply ${r.slack_ts}) · ${r.notes}`),
     "",
     "## Artifacts",
     ...artifacts.map((a) => `- ${a.kind} ${a.path} (${a.agent})`),

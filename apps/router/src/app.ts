@@ -1,4 +1,4 @@
-import { App } from "@slack/bolt";
+import { App, type AppOptions } from "@slack/bolt";
 import {
   HUMAN_ACK_KINDS,
   allowPeerBots,
@@ -29,7 +29,8 @@ import {
   postCatalogPrompt,
   postMemoryPacket,
 } from "./projects.ts";
-import { slackGateway } from "./slack-gateway.ts";
+import { channelAllowed, slackGateway } from "./slack-gateway.ts";
+import { handleThreadControl, operatorAllowed } from "./operator.ts";
 
 function env(name: string): string {
   return process.env[name] ?? "";
@@ -41,7 +42,11 @@ function threadOf(command: object): string | undefined {
     : undefined;
 }
 
-export function createRouterApp(config: HqConfig, store: ProjectStore) {
+export function createRouterApp(
+  config: HqConfig,
+  store: ProjectStore,
+  clientOptions?: AppOptions["clientOptions"],
+) {
   const token = env("SLACK_BOT_TOKEN");
   const signingSecret = env("SLACK_SIGNING_SECRET");
   const appToken = env("SLACK_APP_TOKEN");
@@ -55,6 +60,17 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
     signingSecret,
     socketMode: Boolean(appToken),
     appToken: appToken || undefined,
+    clientOptions,
+  });
+
+  app.use(async ({ body, ack, next }) => {
+    const source = body as { channel_id?: string; channel?: { id?: string }; event?: { channel?: string; item?: { channel?: string } } };
+    const channel = source.channel_id ?? source.channel?.id ?? source.event?.channel ?? source.event?.item?.channel;
+    if (channel && !channelAllowed(channel)) {
+      await ack?.();
+      return;
+    }
+    await next();
   });
 
   const peerAllowlist = config.agents.map((a) => a.slack_user_id).filter(Boolean);
@@ -160,7 +176,7 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
     await ack();
     const parsed = parseHandoff(`/handoff ${command.text}`);
     const threadTs = threadOf(command);
-    if (!parsed || !threadTs) {
+    if (!parsed || !threadTs || !operatorAllowed(command.user_id)) {
       await respond({
         response_type: "ephemeral",
         text: "Use `/handoff @agent` inside a project thread.",
@@ -273,8 +289,8 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
   app.command("/done", async ({ command, ack, respond, client }) => {
     await ack();
     const threadTs = threadOf(command);
-    if (!threadTs) {
-      await respond({ response_type: "ephemeral", text: "Use `/done` inside a project thread." });
+    if (!threadTs || !operatorAllowed(command.user_id)) {
+      await respond({ response_type: "ephemeral", text: "A configured operator can reply ROUTER: done in the project thread." });
       return;
     }
     try {
@@ -296,6 +312,10 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
 
   app.command("/ack", async ({ command, ack, respond, client }) => {
     await ack();
+    if (!operatorAllowed(command.user_id)) {
+      await respond({ response_type: "ephemeral", text: "A configured operator must record the acknowledgement." });
+      return;
+    }
     const threadTs = threadOf(command);
     const kind = command.text.trim().toLowerCase() as HumanAckKind;
     if (!threadTs || !HUMAN_ACK_KINDS.includes(kind)) {
@@ -321,6 +341,10 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
 
   app.command("/job", async ({ command, ack, respond, client }) => {
     await ack();
+    if (!operatorAllowed(command.user_id)) {
+      await respond({ response_type: "ephemeral", text: "A configured operator must update the job." });
+      return;
+    }
     const threadTs = threadOf(command);
     const parts = command.text.trim().split(/\s+/);
     const jobId = parts[0];
@@ -380,11 +404,11 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
         text: `Job \`${jobId}\` failed (retry ${result.retries}/${config.loops.ideate.max_retries_per_wave}). NEXT: @Cursor — same thread.`,
       });
     }
-    if (result.blocked) {
+    if (status === "failed" && result.applied && result.blocked) {
       await slackGateway(client).postMessage({
         channel: command.channel_id,
         thread_ts: threadTs,
-        text: `Job \`${jobId}\` failed past max retries. Phase blocked. Human \`/handoff @Cursor\` after a log.`,
+        text: `Job \`${jobId}\` failed past max retries. Phase blocked. Restore the agent and reply \`ROUTER: resume\` in this thread.`,
       });
     }
     await respond({
@@ -406,6 +430,10 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
       return;
     }
     const text = command.text.trim().toLowerCase();
+    if ((text === "local" || text.startsWith("bump ")) && !operatorAllowed(command.user_id)) {
+      await respond({ response_type: "ephemeral", text: "A configured operator must change the budget." });
+      return;
+    }
     if (text === "local") {
       store.update(project.project_id, { cost_class: "local_only", phase: project.phase === "blocked" ? "build" : project.phase });
       await slackGateway(client).postMessage({
@@ -439,6 +467,10 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
 
   app.command("/spend", async ({ command, ack, respond }) => {
     await ack();
+    if (!operatorAllowed(command.user_id)) {
+      await respond({ response_type: "ephemeral", text: "A configured operator must record spending." });
+      return;
+    }
     const threadTs = threadOf(command);
     const m = command.text.trim().match(/^(\d+(?:\.\d+)?)\s+(\S+)\s+(.+)$/);
     if (!threadTs || !m) {
@@ -572,13 +604,13 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
   app.view("create_project_thread_modal", async ({ ack, view, client }) => {
     const domain =
       view.state.values.domain?.domain_select?.selected_option?.value ?? "";
-    let meta: { goal?: string } = {};
+    let meta: { goal?: string; channel?: string } = {};
     try {
-      meta = JSON.parse(view.private_metadata || "{}") as { goal?: string };
+      meta = JSON.parse(view.private_metadata || "{}") as { goal?: string; channel?: string };
     } catch {
       meta = {};
     }
-    if (!domain) {
+    if (!domain || !channelAllowed(meta.channel)) {
       await ack({
         response_action: "errors",
         errors: { domain: "Pick a domain" },
@@ -595,7 +627,7 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
     });
   });
 
-  app.event("message", async ({ event, client }) => {
+  app.event("message", async ({ body, event, client }) => {
     const msg = event as {
       bot_id?: string;
       subtype?: string;
@@ -604,85 +636,94 @@ export function createRouterApp(config: HqConfig, store: ProjectStore) {
       channel?: string;
       ts?: string;
       thread_ts?: string;
-      channel_type?: string;
     };
     if (msg.subtype && msg.subtype !== "bot_message") return;
     if (!allowPeerBots(msg, botId, peerAllowlist)) return;
-    if (!msg.channel) return;
+    if (!msg.channel || !msg.ts || !channelAllowed(msg.channel)) return;
 
     const threadTs = msg.thread_ts;
     const inThread = Boolean(threadTs && threadTs !== msg.ts);
     const project = inThread && threadTs ? store.getByThread(msg.channel, threadTs) : null;
-    if (project) {
-      appendThreadLog(project.log_dir, msg);
-      if (msg.text) {
-        const ref = extractJobRef(msg.text);
-        if (ref.jobId && !store.listJobs(project.project_id).some((j) => j.job_id === ref.jobId)) {
-          if (store.countOpenJobs(project.project_id) < config.loops.ideate.max_cursor_subagents) {
-            applyJobUpdate(
-              store,
-              {
-                job_id: ref.jobId,
-                project_id: project.project_id,
-                peer: "cursor",
-                runtime: "composer-2.5",
-                status: "running",
-                url: ref.url,
-              },
-              config.loops.ideate.max_retries_per_wave,
-            );
-          }
-        }
-      }
-    }
+    const classify = !inThread && config.loops.ideate.classifier_on_top_level_messages
+      && shouldClassifyIdeateMessage({ msg, ideateChannelId: await resolveIdeateChannel(client), botId });
+    if (!project && !classify) return;
+    if (classify ? store.hasSlackEvent(body.event_id) : !store.claimSlackEvent(body.event_id)) return;
 
-    if (
-      !inThread &&
-      config.loops.ideate.classifier_on_top_level_messages &&
-      shouldClassifyIdeateMessage({
-        msg,
-        ideateChannelId: await resolveIdeateChannel(client),
-        botId,
-      })
-    ) {
+    const slack = slackGateway(client);
+    const logEvent = (projectId: string, parentTs: string) => console.log(JSON.stringify({
+      event: "router_slack_event",
+      event_id: body.event_id,
+      project_id: projectId,
+      channel: msg.channel,
+      thread_ts: parentTs,
+    }));
+    if (classify) {
       try {
-        await openProjectThread({
+        const opened = await openProjectThread({
           domainInput: "ideate",
           goal: msg.text!.slice(0, 500),
-          config,
-          store,
-          slack: slackGateway(client),
+          parent: { channel: msg.channel, ts: msg.ts },
+          eventId: body.event_id,
+          config, store, slack,
         });
-      } catch (err) {
-        await slackGateway(client).postMessage({
+        logEvent(opened.project_id, opened.thread_ts);
+      } catch (error) {
+        const saved = store.getByThread(msg.channel, msg.ts);
+        if (saved) logEvent(saved.project_id, saved.thread_ts);
+        await slack.postMessage({
           channel: msg.channel,
-          text: err instanceof Error ? err.message : "Could not open ideate loop",
+          thread_ts: msg.ts,
+          text: saved
+            ? "Project saved. Inspect the thread and reply ROUTER: status or ROUTER: resume."
+            : error instanceof Error ? error.message : "Could not open ideate loop",
         });
       }
+      return;
+    }
+    if (!project || !msg.text) return;
+
+    const isBot = isAnyBot(msg);
+    const peer = isBot ? config.agents.find((agent) =>
+      agent.slack_user_id && [msg.user, msg.bot_id].includes(agent.slack_user_id),
+    ) : undefined;
+    logEvent(project.project_id, project.thread_ts);
+    if (project.status !== "done") appendThreadLog(project.log_dir, msg);
+    if (await handleThreadControl({
+      config, store, slack, project, text: msg.text, ts: msg.ts, user: msg.user, peer: peer?.handle, isBot,
+    })) return;
+    if (project.status === "done") return;
+
+    const ref = extractJobRef(msg.text);
+    const canLinkJob = isBot ? peer?.handle === "cursor" : operatorAllowed(msg.user);
+    if (canLinkJob && ref.jobId && !store.getJob(ref.jobId) && store.countOpenJobs(project.project_id) < config.loops.ideate.max_cursor_subagents) {
+      applyJobUpdate(store, {
+        job_id: ref.jobId, project_id: project.project_id, peer: "cursor",
+        runtime: "composer-2.5", status: "running", url: ref.url,
+      }, config.loops.ideate.max_retries_per_wave);
     }
 
-    if (!threadTs || !msg.text) return;
     const parsed = parseHandoff(msg.text);
-    if (!parsed) return;
-    if (!store.getByThread(msg.channel, threadTs)) return;
+    if (!parsed || (!isBot && !operatorAllowed(msg.user))
+      || (peer?.kind === "vendor" && peer.handle !== project.next_agent)) return;
     await handoffInThread({
       channelId: msg.channel,
-      threadTs,
+      threadTs: project.thread_ts,
       agentQuery: parsed.agent,
       config,
       store,
-      slack: slackGateway(client),
+      slack,
       via: "next",
-      humanSlash: !isAnyBot(msg),
+      humanSlash: !isBot && operatorAllowed(msg.user),
     });
   });
 
-  app.event("reaction_added", async ({ event, client }) => {
-    if (!isHandoffReaction(event.reaction)) return;
+  app.event("reaction_added", async ({ body, event, client }) => {
+    if (!isHandoffReaction(event.reaction) || !operatorAllowed(event.user)) return;
     const channel = event.item.channel;
     const threadTs = event.item.ts;
+    if (!channelAllowed(channel)) return;
     const project = store.getByThread(channel, threadTs);
-    if (!project?.next_agent) return;
+    if (!project?.next_agent || project.status === "done" || !store.claimSlackEvent(body.event_id)) return;
     await handoffInThread({
       channelId: channel,
       threadTs,

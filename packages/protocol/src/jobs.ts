@@ -33,15 +33,30 @@ export function applyJobUpdate(
   failedHandoffToCursor: boolean;
   blocked: boolean;
   retries: number;
+  applied: boolean;
 } {
-  const project = update.project_id
-    ? store.getById(update.project_id)
-    : store.listOpen().find((p) => store.listJobs(p.project_id).some((j) => j.job_id === update.job_id)) ??
-      null;
+  if (!["queued", "running", "succeeded", "failed"].includes(update.status)) {
+    throw new Error(`Invalid status for job ${update.job_id}`);
+  }
+  const prior = store.getJob(update.job_id);
+  if (prior && update.project_id && prior.project_id !== update.project_id) {
+    throw new Error(`Job ${update.job_id} belongs to a different project`);
+  }
+  const projectId = update.project_id ?? prior?.project_id;
+  const project = projectId ? store.getById(projectId) : null;
   if (!project) {
     throw new Error(`No project for job ${update.job_id}`);
   }
-  const prior = store.listJobs(project.project_id).find((j) => j.job_id === update.job_id);
+  if (project.status === "done" && !prior) {
+    throw new Error(`Project ${project.project_id} is closed`);
+  }
+  const terminal = prior?.status === "failed" || prior?.status === "succeeded";
+  if (prior && (project.status === "done" || terminal || (prior.status === "running" && update.status === "queued"))) {
+    return {
+      project, job: prior, failedHandoffToCursor: false,
+      blocked: project.phase === "blocked", retries: project.wave_retries, applied: false,
+    };
+  }
   const job: JobRow = {
     job_id: update.job_id,
     project_id: project.project_id,
@@ -51,25 +66,29 @@ export function applyJobUpdate(
     url: update.url ?? prior?.url ?? null,
     prompt_hash: update.prompt_hash ?? prior?.prompt_hash ?? null,
   };
-  store.recordJob(job);
+  if (prior && prior.status === job.status && prior.peer === job.peer && prior.runtime === job.runtime
+    && prior.url === job.url && prior.prompt_hash === job.prompt_hash) {
+    return {
+      project, job: prior, failedHandoffToCursor: false,
+      blocked: project.phase === "blocked", retries: project.wave_retries, applied: false,
+    };
+  }
+  const result = store.transaction(() => {
+    store.recordJob(job);
+    if (update.status === "failed") {
+      return store.incrementWaveRetry(project.project_id, maxRetries);
+    }
+    return { retries: project.wave_retries, blocked: project.phase === "blocked" };
+  });
   if (project.log_dir) {
     mkdirSync(project.log_dir, { recursive: true });
     appendFileSync(join(project.log_dir, "jobs.jsonl"), `${JSON.stringify({ ...job, error: update.error })}\n`);
   }
-  let failedHandoffToCursor = false;
-  let blocked = false;
-  let retries = project.wave_retries;
-  if (update.status === "failed") {
-    const result = store.incrementWaveRetry(project.project_id, maxRetries);
-    retries = result.retries;
-    blocked = result.blocked;
-    failedHandoffToCursor = !blocked;
-  }
   return {
     project: store.getById(project.project_id)!,
     job,
-    failedHandoffToCursor,
-    blocked,
-    retries,
+    failedHandoffToCursor: update.status === "failed" && !result.blocked,
+    ...result,
+    applied: true,
   };
 }

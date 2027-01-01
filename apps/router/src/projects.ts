@@ -58,6 +58,8 @@ export type SlackGateway = {
 
 export type OpenProjectInput = {
   domainInput: string;
+  parent?: { channel: string; ts: string };
+  eventId?: string;
   goal: string;
   config: HqConfig;
   store: ProjectStore;
@@ -69,18 +71,21 @@ export type OpenProjectInput = {
 
 const SLACK_SECTION_CAP = 2900;
 
+function textBlocks(text: string): unknown[] {
+  const blocks = [];
+  let remaining = text;
+  while (remaining.length > SLACK_SECTION_CAP) {
+    const lineEnd = remaining.lastIndexOf("\n", SLACK_SECTION_CAP);
+    const end = lineEnd >= SLACK_SECTION_CAP / 2 ? lineEnd + 1 : SLACK_SECTION_CAP;
+    blocks.push({ type: "section", text: { type: "mrkdwn", text: remaining.slice(0, end) } });
+    remaining = remaining.slice(end);
+  }
+  if (remaining.trim()) blocks.push({ type: "section", text: { type: "mrkdwn", text: remaining } });
+  return blocks;
+}
+
 export function memoryPacketBlocks(packet: MemoryPacket): unknown[] {
-  const body =
-    packet.text.length > SLACK_SECTION_CAP
-      ? `${packet.text.slice(0, SLACK_SECTION_CAP - 120)}\n\n…truncated in this card. Full packet is in the message text. Use \`/memory\`.`
-      : packet.text;
-  return [
-    { type: "divider" },
-    {
-      type: "section",
-      text: { type: "mrkdwn", text: body.slice(0, 3000) },
-    },
-  ];
+  return [{ type: "divider" }, ...textBlocks(packet.text)];
 }
 
 function initialPhase(domainId: string, firstHandle: string): LoopPhase | null {
@@ -94,6 +99,13 @@ function initialPhase(domainId: string, firstHandle: string): LoopPhase | null {
 }
 
 export async function openProjectThread(input: OpenProjectInput): Promise<ProjectState> {
+  if (input.parent) {
+    const existing = input.store.getByThread(input.parent.channel, input.parent.ts);
+    if (existing) {
+      if (input.eventId) input.store.claimSlackEvent(input.eventId);
+      return existing;
+    }
+  }
   const domain = domainForInput(
     input.domainInput,
     input.config.domains,
@@ -129,13 +141,18 @@ export async function openProjectThread(input: OpenProjectInput): Promise<Projec
     assertDailyIdeateBudget(input.store, input.config);
   }
 
+  const channelName = domain.channel.replace(/^#/, "");
+  const channelId = input.parent?.channel || await input.slack.resolveChannelId(channelName);
   const fingerprint = ideaFingerprint(input.goal, kinds.length ? kinds : ["generic"]);
   if (domain.id === "ideate" && input.config.loops.ideate.enabled) {
     const dup = input.store.findOpenDuplicate(
       fingerprint,
       input.config.loops.ideate.duplicate_window_hours,
+      Date.now(),
+      channelId,
     );
     if (dup) {
+      if (input.eventId && !input.store.claimSlackEvent(input.eventId)) return dup;
       await input.slack.postMessage({
         channel: dup.channel_id,
         thread_ts: dup.thread_ts,
@@ -145,9 +162,7 @@ export async function openProjectThread(input: OpenProjectInput): Promise<Projec
     }
   }
 
-  const channelName = domain.channel.replace(/^#/, "");
-  const channelId = await input.slack.resolveChannelId(channelName);
-  const parent = await input.slack.postMessage({
+  const parent = input.parent ?? await input.slack.postMessage({
     channel: channelId,
     text: `Project: ${input.goal}`,
   });
@@ -184,6 +199,12 @@ export async function openProjectThread(input: OpenProjectInput): Promise<Projec
     prd_path: seeded.prdPath,
   };
 
+  input.store.transaction(() => {
+    input.store.create(state);
+    input.store.ensureLoopRuns(state.project_id, kinds, first.handle);
+    input.store.ensureCronSubs(state.project_id, cronsForKinds(kinds, input.config, state.goal));
+    if (input.eventId) input.store.claimSlackEvent(input.eventId);
+  });
   const mention = mentionMarkup(first);
   const promptId = promptIdForAgent(first.handle);
   const briefing = instructionFor(first.handle, state, promptId);
@@ -192,19 +213,38 @@ export async function openProjectThread(input: OpenProjectInput): Promise<Projec
     toAgent: first.handle,
     promptId,
   });
+  const dispatch = `${mention} you are first. Work in this thread.\n\n${briefing}${loops ? `\n\n${loops}` : ""}`;
   appendSeenBy(state.memory_path, first.handle);
-  await input.slack.postMessage({
+  await postDispatch(input.slack, input.store, state, {
     channel: state.channel_id,
     thread_ts: state.thread_ts,
-    text: `${buildStateText(state)}\n\n${mention} you are first. Work in this thread.\n\n${briefing}${loops ? `\n\n${loops}` : ""}\n\n${packet.text}`,
-    blocks: [...buildStateBlocks(state), ...memoryPacketBlocks(packet)],
+    text: `${buildStateText(state)}\n\n${dispatch}\n\n${packet.text}`,
+    blocks: [...buildStateBlocks(state), ...textBlocks(dispatch), ...memoryPacketBlocks(packet)],
     metadata: projectMetadata(state),
   });
 
-  input.store.create(state);
-  input.store.ensureLoopRuns(state.project_id, kinds, first.handle);
-  input.store.ensureCronSubs(state.project_id, cronsForKinds(kinds, input.config, state.goal));
   return state;
+}
+
+async function postDispatch(
+  slack: SlackGateway,
+  store: ProjectStore,
+  project: ProjectState,
+  message: Parameters<SlackGateway["postMessage"]>[0],
+) {
+  try {
+    await slack.postMessage(message);
+  } catch (error) {
+    store.update(project.project_id, { storm_locked: true });
+    console.error(JSON.stringify({
+      event: "router_dispatch_failed",
+      project_id: project.project_id,
+      channel: project.channel_id,
+      thread_ts: project.thread_ts,
+      agent: project.next_agent,
+    }));
+    throw error;
+  }
 }
 
 export async function handoffInThread(args: {
@@ -223,6 +263,10 @@ export async function handoffInThread(args: {
     args.store.getByThread(args.channelId, args.threadTs.replace(/\.?0+$/, ""));
   if (!project) {
     throw new Error("No project thread here. Use /project to open one.");
+  }
+  if (project.status === "done") throw new Error(`Project ${project.project_id} is closed`);
+  if (args.store.listReviews(project.project_id).some((review) => review.decision === "accept")) {
+    throw new Error(`Project ${project.project_id} was accepted. Use ROUTER: done to close it.`);
   }
   const agent = findAgent(args.agentQuery, args.config.agents);
   if (!agent) {
@@ -263,23 +307,26 @@ export async function handoffInThread(args: {
     throw new Error(gate.reason);
   }
 
-  const next = args.store.update(project.project_id, {
-    status: "handoff",
-    next_agent: agent.handle,
-    phase: gate.phase,
-    storm_locked: args.humanSlash ? false : project.storm_locked,
-    sla_nudge_count: 0,
-    cost_class: prdHeavy,
-  });
-  if (!next) throw new Error("Failed to update project state");
-  args.store.recordHandoff({
-    project_id: project.project_id,
-    from_agent: args.fromAgent ?? project.next_agent,
-    to_agent: agent.handle,
-    via: args.via ?? "handoff",
-    ts: new Date().toISOString(),
-    slack_ts: project.thread_ts,
-    phase: gate.phase,
+  const next = args.store.transaction(() => {
+    const updated = args.store.update(project.project_id, {
+      status: "handoff",
+      next_agent: agent.handle,
+      phase: gate.phase,
+      storm_locked: args.humanSlash ? false : project.storm_locked,
+      sla_nudge_count: 0,
+      cost_class: prdHeavy,
+    });
+    if (!updated) throw new Error("Failed to update project state");
+    args.store.recordHandoff({
+      project_id: project.project_id,
+      from_agent: args.fromAgent ?? project.next_agent,
+      to_agent: agent.handle,
+      via: args.via ?? "handoff",
+      ts: new Date().toISOString(),
+      slack_ts: project.thread_ts,
+      phase: gate.phase,
+    });
+    return updated;
   });
   const mention = mentionMarkup(agent);
   const promptId = promptIdForAgent(agent.handle);
@@ -289,12 +336,16 @@ export async function handoffInThread(args: {
     toAgent: agent.handle,
     promptId,
   });
+  const review = agent.handle === "claude"
+    ? "\nReply `REVIEW: revise <job-id> <feedback>` or `REVIEW: accept <job-id> <evidence>` to record the decision."
+    : "";
+  const dispatch = `${mention} your turn. Same thread.\n\n${briefing}${review}`;
   appendSeenBy(next.memory_path, agent.handle);
-  await args.slack.postMessage({
+  await postDispatch(args.slack, args.store, next, {
     channel: args.channelId,
     thread_ts: project.thread_ts,
-    text: `${buildStateText(next)}\n\n${mention} your turn. Same thread.\n\n${briefing}\n\n${packet.text}`,
-    blocks: [...buildStateBlocks(next), ...memoryPacketBlocks(packet)],
+    text: `${buildStateText(next)}\n\n${dispatch}\n\n${packet.text}`,
+    blocks: [...buildStateBlocks(next), ...textBlocks(dispatch), ...memoryPacketBlocks(packet)],
     metadata: projectMetadata(next),
   });
   return next;
@@ -346,7 +397,7 @@ export async function postCatalogPrompt(args: {
     channel: args.channelId,
     thread_ts: project.thread_ts,
     text,
-    blocks: memoryPacketBlocks(packet),
+    blocks: [...textBlocks(`Prompt \`${args.promptId}\`\n\n${body}`), ...memoryPacketBlocks(packet)],
   });
   return text;
 }
@@ -390,13 +441,10 @@ export function markProjectDone(args: {
   if (!dod.ok) {
     throw new Error(`Not done yet: ${dod.missing.join("; ")}`);
   }
-  const unsubscribed = args.store.unsubscribeCrons(project.project_id);
-  const next = args.store.update(project.project_id, {
-    phase: "done",
-    status: "done",
-    next_agent: project.next_agent,
+  return args.store.transaction(() => {
+    const unsubscribed = args.store.unsubscribeCrons(project.project_id);
+    const next = args.store.update(project.project_id, { phase: "done", status: "done" });
+    if (!next) throw new Error("Failed to mark done");
+    return Object.assign(next, { unsubscribed });
   });
-  if (!next) throw new Error("Failed to mark done");
-  (next as ProjectState & { unsubscribed?: number }).unsubscribed = unsubscribed;
-  return next;
 }

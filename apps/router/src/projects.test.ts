@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileSync } from "node:fs";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadHqConfig, ProjectStore } from "@slack-agent-hq/protocol";
 import { handoffInThread, openProjectThread, type SlackGateway } from "./projects.ts";
 
@@ -27,6 +27,30 @@ function fakeSlack(): SlackGateway & { posts: Array<Record<string, unknown>> } {
 describe("openProjectThread + handoff", () => {
   beforeEach(() => {
     process.env.MEMORY_ROOT = mkdtempSync(join(tmpdir(), "hq-mem-"));
+  });
+
+  it("commits the inbound event with its project and scopes repeated ideas to one channel", async () => {
+    const store = new ProjectStore(":memory:");
+    const slack = fakeSlack();
+    const input = {
+      config: loadHqConfig(root), store, slack, goal: "Save the receipt", domainInput: "ideate",
+      parent: { channel: "CONE", ts: "101.01" }, eventId: "EvOne",
+    };
+    try {
+      vi.spyOn(store, "ensureLoopRuns").mockImplementationOnce(() => { throw new Error("database interrupted"); });
+      await expect(openProjectThread(input)).rejects.toThrow("database interrupted");
+      expect(store.hasSlackEvent(input.eventId)).toBe(false);
+      expect(store.listOpen()).toHaveLength(0);
+      const recovered = await openProjectThread(input);
+      expect(store.hasSlackEvent(input.eventId)).toBe(true);
+      expect((await openProjectThread(input)).project_id).toEqual(recovered.project_id);
+      expect(slack.posts).toHaveLength(1);
+      const separate = await openProjectThread({ ...input, parent: { channel: "CTWO", ts: "101.01" }, eventId: "EvTwo" });
+      expect(separate.project_id).not.toEqual(recovered.project_id);
+      expect(slack.posts.map(post => post.channel)).toEqual(["CONE", "CTWO"]);
+    } finally {
+      store.close();
+    }
   });
 
   it("creates one thread and mentions the next agent in it", async () => {

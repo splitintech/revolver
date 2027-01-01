@@ -55,11 +55,13 @@ describe("agent-router job updates", () => {
     expect(first.failedHandoffToCursor).toBe(true);
     expect(first.blocked).toBe(false);
     expect(first.retries).toBe(1);
-    applyJobUpdate(store, { job_id: "ar-1", project_id: p.project_id, status: "failed" }, 3);
-    applyJobUpdate(store, { job_id: "ar-1", project_id: p.project_id, status: "failed" }, 3);
+    const duplicate = applyJobUpdate(store, { job_id: "ar-1", project_id: p.project_id, status: "failed" }, 3);
+    expect(duplicate).toMatchObject({ applied: false, retries: 1, failedHandoffToCursor: false });
+    applyJobUpdate(store, { job_id: "ar-2", project_id: p.project_id, status: "failed" }, 3);
+    applyJobUpdate(store, { job_id: "ar-3", project_id: p.project_id, status: "failed" }, 3);
     const last = applyJobUpdate(
       store,
-      { job_id: "ar-1", project_id: p.project_id, status: "failed" },
+      { job_id: "ar-4", project_id: p.project_id, status: "failed" },
       3,
     );
     expect(last.blocked).toBe(true);

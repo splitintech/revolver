@@ -19,10 +19,8 @@ export function allowPeerBots(
 ): boolean {
   if (isSelfBot(event, botId)) return false;
   if (!isAnyBot(event)) return true;
-  const peer = event.bot_id ?? event.user ?? "";
-  if (!peer) return false;
   const allowed = new Set(allowlist.filter(Boolean));
-  return allowed.has(peer);
+  return allowed.has(event.user ?? "") || allowed.has(event.bot_id ?? "");
 }
 
 export function threadKey(channelId: string, threadTs: string): string {

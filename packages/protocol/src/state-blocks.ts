@@ -29,7 +29,7 @@ export function buildStateText(state: ProjectState): string {
   }
   lines.push(
     "",
-    "Same thread only. Reply `NEXT: @agent` or `/handoff @agent` (or react :next:) to hand off. Do not open a new thread per tool.",
+    "Reply `NEXT: @agent` in this thread to hand off. Operators can reply `ROUTER: status` or `ROUTER: memory`.",
     "Read the Memory packet in this thread (and MEMORY.md) before acting. Write a log before every NEXT:.",
   );
   return lines.join("\n");
@@ -75,7 +75,7 @@ export function buildStateBlocks(state: ProjectState) {
     elements: [
       {
         type: "mrkdwn",
-        text: "Handoff in this thread: `NEXT: @agent` · `/handoff @agent` · :next:  · `/memory` · `/prompt`. Never a sibling thread. Logs + MEMORY.md before every NEXT:.",
+        text: "Handoff in this thread with `NEXT: @agent`. Operators can reply `ROUTER: status` or `ROUTER: memory`.",
       },
     ],
   });
